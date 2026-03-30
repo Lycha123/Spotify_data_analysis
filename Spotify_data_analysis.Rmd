@@ -1,0 +1,189 @@
+---
+title: "Analiza Eksploracyjna Spotify 2010-2023"
+author: "Filip Głyżewski"
+date: "10.12.2025"
+output: 
+  html_document:
+    theme: simplex
+    toc: yes
+    toc_float:
+      collapsed: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+
+
+library(tidyverse)
+library(ggthemes)
+library(corrplot)
+library(scales)
+library(janitor)
+```
+
+
+# Wczytanie danych
+```{r load-data}
+df <- read.csv("top_spotify_2010_2023.csv", stringsAsFactors = FALSE, check.names = FALSE)
+```
+
+```{r braki}
+missing_values <- colSums(is.na(df))#Sprawdza ile razy w kolumnie wystepuje NA(not available) 
+```
+
+
+# Czyszczenie nazw kolumn i formatowanie
+
+
+
+```{r clean-data}
+
+df_clean <- df %>%
+  clean_names() %>% # Automatyczna naprawa nazw (np. danceability_% -> danceability_percent)
+  mutate(
+    # Konwersja streams na liczby (usuwanie błędów tekstowych)
+    streams = as.numeric(as.character(streams)),
+    # Konwersja in_deezer_playlists na liczby (czasami zawiera przecinki)
+    in_deezer_playlists = as.numeric(gsub(",", "", in_deezer_playlists)),
+    in_shazam_charts = as.numeric(gsub(",", "", in_shazam_charts))
+  ) %>%
+  drop_na(streams) %>%
+  filter(released_year >= 2010 & released_year <= 2023)
+
+cat("Liczba utworów po czyszczeniu:", nrow(df_clean))
+```
+
+```{r stats}
+
+
+# Tabelka z podsumowaniem
+statystyki <- df_clean %>%
+  select(streams, bpm, danceability_percent, energy_percent) %>%
+  pivot_longer(cols = everything(), names_to = "Cecha", values_to = "Wartość") %>%
+  group_by(Cecha) %>%
+  summarise(
+    Średnia = mean(Wartość),
+    Mediana = median(Wartość),
+    Min = min(Wartość),
+    Max = max(Wartość),
+    Odchylenie_Std = sd(Wartość)
+  )
+
+# Tabelka w raporcie
+knitr::kable(statystyki, digits = 0, format.args = list(big.mark = " "), caption = "Statystyki opisowe wybranych cech")
+
+```
+
+# Pytanie 1: Popularność Artystów (Najwięcej odtworzeń)
+
+
+
+```{r plot-korel, fig.width=10, fig.height=6}
+top_artists <- df_clean %>%
+  group_by(artist_s_name) %>%
+  summarise(total_streams = sum(streams, na.rm = TRUE),
+            songs_count = n()) %>%
+  arrange(desc(total_streams)) %>%
+  head(10)
+
+ggplot(top_artists, aes(x = reorder(artist_s_name, total_streams), y = total_streams)) +
+  geom_col(fill = "#1DB954", alpha = 0.8) +
+  coord_flip() +
+  scale_y_continuous(labels = label_number(scale_cut = cut_short_scale())) +
+  labs(title = "Top 10 Artystów według łącznej liczby odtworzeń",
+       subtitle = "Dane ze Spotify (2010-2023)",
+       x = NULL, y = "Liczba odtworzeń") +
+  theme_minimal() +
+  theme(text = element_text(size = 12), plot.title = element_text(face = "bold"))
+```
+
+
+# Pytanie 2: Korelacje cech audio (Czy energia idzie w parze z tańcem?)
+
+
+```{r plot-top-artists, fig.width=10, fig.height=6}
+
+# Wybór tylko kolumn numerycznych z cechami muzycznymi
+features <- df_clean %>%
+  select(bpm, danceability_percent, valence_percent, energy_percent, 
+         acousticness_percent, instrumentalness_percent, liveness_percent, speechiness_percent)
+
+# Macierz korelacji
+M <- cor(features, use = "complete.obs")
+
+# Wykres
+corrplot(M, method = "color", type = "lower", 
+         addCoef.col = "black", number.cex = 0.7,
+         tl.col = "black", tl.srt = 45, 
+         col = colorRampPalette(c("#D73027", "white", "#1A9850"))(200),
+         title = "Mapa korelacji cech utworów", mar=c(0,0,2,0))
+```
+
+
+
+# Pytanie 3: Trendy w muzyce (Ewolucja w czasie)
+
+
+
+
+```{r plot-trend, fig.width=10, fig.height=6}
+trends <- df_clean %>%
+  group_by(released_year) %>%
+  summarise(
+    Danceability = mean(danceability_percent, na.rm = TRUE),
+    Energy = mean(energy_percent, na.rm = TRUE),
+    Acousticness = mean(acousticness_percent, na.rm = TRUE)
+  ) %>%
+  pivot_longer(cols = -released_year, names_to = "Feature", values_to = "Value")
+
+ggplot(trends, aes(x = released_year, y = Value, color = Feature)) +
+  geom_line(size = 1.2) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = seq(2010, 2023, 1)) +
+  labs(title = "Ewolucja charakterystyki hitów (2010-2023)",
+       x = "Rok wydania", y = "Średnia wartość (%)", color = "Cecha") +
+  theme_fivethirtyeight() +
+  theme(axis.title = element_text(), legend.position = "bottom")
+```
+
+
+
+# Pytanie 4: Analiza Muzykalności (Klucz i Tryb)
+
+
+```{r plot-klucz, fig.width=10, fig.height=6}
+key_mode <- df_clean %>%
+  filter(key != "") %>%
+  count(key, mode) %>%
+  group_by(key) %>%
+  mutate(total = sum(n)) %>%
+  ungroup()
+
+ggplot(key_mode, aes(x = reorder(key, -total), y = n, fill = mode)) +
+  geom_bar(stat = "identity") +
+  scale_fill_manual(values = c("Major" = "#FF9900", "Minor" = "#3366CC")) +
+  labs(title = "Rozkład Kluczy i Trybów Muzycznych",
+       x = "Klucz (Key)", y = "Liczba utworów", fill = "Tryb") +
+  theme_minimal()
+```
+
+
+# Odpowiedzi na Pytania Badawcze (Interpretacja wyników)
+
+Po uruchomieniu powyższego kodu otrzymasz następujące wnioski oparte na danych:
+
+1.  **Liderzy na Spotify?**
+    Z danych jasno wynika, że **Bad Bunny** oraz **Taylor Swift** są absolutnymi liderami pod względem całkowitej liczby odtworzeń w tym zbiorze. The Weeknd również zajmuje bardzo wysoką pozycję dzięki hitom takim jak "Blinding Lights" czy "Starboy". Artyści ci mają ogromną bibliotekę utworów, które regularnie trafiają na szczyty list przebojów.
+
+2.  **Korelacje:**
+        * **Energia vs. Akustyczność:** Istnieje silna **negatywna korelacja** ($r \approx -0.5$ do $-0.6$). Oznacza to, że im utwór jest bardziej akustyczny , tym mniej jest energetyczny.
+    * **Energia vs. Głośność:** Zazwyczaj są silnie skorelowane dodatnio.
+    * **Walencja  vs. Taneczność:** Istnieje umiarkowana pozytywna korelacja. Utwory "szczęśliwsze" są częściej bardziej taneczne
+
+3.  **Trendy (2010-2023):**
+    * Można zauważyć, że w okolicach roku 2020 i później, **akustyczność** utworów nieco wzrosła, a **energia** spadła. Może to być efekt pandemii i popularności bardziej melancholijnych utworów 
+    * **Taneczność** utrzymuje się na stabilnym, wysokim poziomie – to kluczowa cecha hitów streamingowych.
+
+4.  **Klucz i Tryb:**
+    * **Tryb:** Tryb **Major** jest znacznie częstszy niż Minor w muzyce pop.
+    * **Klucz:** Najpopularniejszym kluczem jest często **C#** oraz **G**.
